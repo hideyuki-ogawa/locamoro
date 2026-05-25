@@ -1,0 +1,6 @@
+{
+  "endpoint": "http://localhost:13305/v1/chat/completions",
+  "model": "Gemma-4-E2B-it-GGUF",
+  "timeout_sec": 30,
+  "stream": false
+}

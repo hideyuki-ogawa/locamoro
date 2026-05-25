@@ -1,0 +1,15 @@
+[project]
+name = "local-llm-agent"
+version = "0.1.0"
+description = "Stdlib-only local LLM task processing agent"
+requires-python = ">=3.10"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

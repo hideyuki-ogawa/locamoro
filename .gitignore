@@ -1,0 +1,22 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Python build artifacts
+build/
+dist/
+*.egg-info/
+
+# Coverage and test output
+.coverage
+htmlcov/
+
+# Type checker and tool caches
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# Environment files
+.env
+.env.*
