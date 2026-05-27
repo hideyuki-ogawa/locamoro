@@ -6,6 +6,7 @@ import urllib.request
 
 
 MAX_ATTEMPTS = 3
+DEFAULT_MAX_TOKENS = 3072
 
 
 class VerificationError(RuntimeError):
@@ -31,7 +32,8 @@ def execute_with_verification(
             progress_callback,
             {"type": "attempt_start", "attempt": attempt, "prompt": current_prompt},
         )
-        last_output = call_chat_completion(current_prompt, config)
+        response = call_chat_completion(current_prompt, config)
+        last_output = response["content"]
         ok, last_reason = verify_output(last_output, clarified_task)
         _report(
             progress_callback,
@@ -41,6 +43,9 @@ def execute_with_verification(
                 "status": "ok" if ok else "ng",
                 "reason": last_reason,
                 "output": last_output,
+                "finish_reason": response.get("finish_reason"),
+                "usage": response.get("usage"),
+                "raw_response": response.get("raw_response"),
             },
         )
         if ok:
@@ -58,10 +63,19 @@ def _report(progress_callback, event):
 
 
 def call_chat_completion(prompt, config):
-    """Call an OpenAI-compatible chat completions endpoint."""
+    """Call an OpenAI-compatible chat completions endpoint.
+
+    Returns a dict with the following keys (for observability — record them in transcripts):
+      - content: str — assistant message text
+      - finish_reason: Optional[str] — e.g. "stop", "length", "content_filter"
+      - usage: Optional[dict] — prompt_tokens / completion_tokens など
+      - model: Optional[str] — server-reported model name
+      - raw_response: dict — レスポンス本体そのまま
+    """
     payload = {
         "model": config["model"],
         "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": config.get("max_tokens", DEFAULT_MAX_TOKENS),
         "stream": False,
     }
     body = json.dumps(payload).encode("utf-8")
@@ -75,14 +89,34 @@ def call_chat_completion(prompt, config):
     try:
         with urllib.request.urlopen(request, timeout=config["timeout_sec"]) as response:
             response_body = response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Failed to call local LLM endpoint: HTTP {exc.code} {exc.reason}; body={err_body[:1000]}"
+        ) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Failed to call local LLM endpoint: {exc}") from exc
 
     try:
         data = json.loads(response_body)
-        return data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("Local LLM response did not match the expected schema") from exc
+        raise RuntimeError(
+            f"Local LLM response did not match the expected schema. body={response_body[:1000]}"
+        ) from exc
+
+    return {
+        "content": content,
+        "finish_reason": choice.get("finish_reason"),
+        "usage": data.get("usage"),
+        "model": data.get("model"),
+        "raw_response": data,
+    }
 
 
 def verify_output(output, clarified_task):
@@ -111,27 +145,19 @@ def verify_output(output, clarified_task):
 
 def build_retry_prompt(original_prompt, clarified_task, previous_output, reason, attempt):
     """Build a retry prompt that tells the model what failed verification."""
-    constraints = "\n".join(f"- {item}" for item in clarified_task.get("constraints", []))
-    done_conditions = "\n".join(
-        f"- {item}" for item in clarified_task.get("done_conditions", [])
-    )
     return "\n".join(
         [
+            "Your previous response was invalid.",
+            f"Attempt that failed: {attempt}",
+            f"Failure reason: {reason}",
+            "Do not return an empty response, and do not output chain-of-thought tags.",
+            "",
+            "Original task and input:",
             original_prompt,
             "",
-            "The previous answer failed self-verification.",
-            f"Attempt: {attempt}",
-            f"Reason: {reason}",
-            "",
-            "Original constraints:",
-            constraints or "- None",
-            "",
-            "Done conditions:",
-            done_conditions or "- None",
-            "",
             "Previous answer:",
-            previous_output,
+            previous_output or "(empty)",
             "",
-            "Revise the answer so it satisfies the goal and done conditions.",
+            "Now produce the corrected final answer. Start immediately with the answer content.",
         ]
     )
