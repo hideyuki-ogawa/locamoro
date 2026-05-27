@@ -4,7 +4,7 @@ Python 標準ライブラリとローカル LLM（lemonade の OpenAI 互換 API
 
 ユーザーのテキストタスクを受け取り、次の5ステップで処理します。
 
-1. タスク明確化
+1. 複数エージェント計画
 2. プロンプト生成
 3. LLM 実行
 4. 自己検証
@@ -15,6 +15,8 @@ Python 標準ライブラリとローカル LLM（lemonade の OpenAI 互換 API
 - ランタイム依存は Python 標準ライブラリのみ
 - クラウド API へ送信しないローカル実行前提
 - lemonade の OpenAI 互換 `/v1/chat/completions` を使用
+- リーダー + 専門家2人の計画会議で作業段階と実行プロンプトを作成
+- 情報が足りない場合は CLI で質問し、回答を受けて再計画
 - 自己検証に失敗した場合は最大3回まで再実行
 - 3回失敗した場合は例外を出して停止
 - 出力先は stdout またはファイルを選択可能
@@ -54,6 +56,36 @@ uv run pytest
 - `stream` は `false` 固定です。
 - `config.json` に API キー、トークン、シークレットを書かないでください。
 - `model` は利用するローカル LLM に合わせて変更できます。
+- `planning` セクションは任意です。未指定の場合は既存の `model` を全ロールで使います。
+
+計画会議のモデルを分ける場合:
+
+```json
+{
+  "endpoint": "http://localhost:13305/v1/chat/completions",
+  "model": "Gemma-4-E2B-it-GGUF",
+  "timeout_sec": 30,
+  "stream": false,
+  "planning": {
+    "enabled": true,
+    "max_rounds": 10,
+    "leader_model": "Gemma-4-E4B-it-GGUF",
+    "specialist_model": "Gemma-4-E2B-it-GGUF",
+    "specialists": [
+      {
+        "name": "Builder",
+        "style": "builder",
+        "focus": "Design concrete executor instructions and output shape."
+      },
+      {
+        "name": "Reviewer",
+        "style": "critic",
+        "focus": "Find ambiguity, failure modes, and verification checks."
+      }
+    ]
+  }
+}
+```
 
 ## 使い方
 
@@ -81,7 +113,7 @@ python agent.py "この文章を要約して" --input input.txt --output output.
 python agent.py "この文章を要約して" --input input.txt --verbose
 ```
 
-`--verbose` を付けると、設定読み込み、入力読み込み、タスク明確化、プロンプト生成、LLM 実行、自己検証、出力の各工程が stderr に表示されます。最終結果は通常どおり stdout または `--output` に出力されます。
+`--verbose` を付けると、設定読み込み、入力読み込み、複数エージェント計画、プロンプト生成、LLM 実行、自己検証、出力の各工程が stderr に表示されます。最終結果は通常どおり stdout または `--output` に出力されます。
 
 設定ファイルを指定する場合:
 
@@ -97,6 +129,7 @@ python agent.py "この文章を要約して" --config config.json
 ├── pyproject.toml
 ├── core/
 │   ├── clarifier.py
+│   ├── planner.py
 │   ├── prompt_builder.py
 │   ├── executor.py
 │   └── output.py
@@ -106,8 +139,9 @@ python agent.py "この文章を要約して" --config config.json
 ## モジュール概要
 
 - `agent.py`: CLI 引数の処理、設定読み込み、各ステップの呼び出し
-- `core/clarifier.py`: タスクを目的・制約・完了条件に構造化
-- `core/prompt_builder.py`: LLM 実行用プロンプトを生成
+- `core/clarifier.py`: 旧来の単純なタスク構造化ヘルパー
+- `core/planner.py`: リーダー + 専門家2人の会議で作業計画を生成
+- `core/prompt_builder.py`: 計画済みタスクから LLM 実行用プロンプトを生成
 - `core/executor.py`: LLM 通信、自己検証、最大3回の再実行制御
 - `core/output.py`: stdout またはファイルへの出力
 
@@ -123,6 +157,7 @@ uv run pytest
 
 - 設定読み込み
 - タスク明確化
+- 複数エージェント計画
 - プロンプト生成
 - LLM 通信リクエスト形式
 - 自己検証ループ

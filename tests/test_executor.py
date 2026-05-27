@@ -1,9 +1,12 @@
+import io
 import json
+import urllib.error
 from unittest.mock import patch
 
 import pytest
 
 from core.executor import VerificationError, call_chat_completion, execute_with_verification
+from core.executor import build_retry_prompt
 
 
 class FakeResponse:
@@ -20,8 +23,13 @@ class FakeResponse:
         return self.content
 
 
-def response_bytes(content):
-    return json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+def response_bytes(content, finish_reason="stop", usage=None):
+    payload = {
+        "choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
+        "usage": usage or {"prompt_tokens": 10, "completion_tokens": 5},
+        "model": "Gemma-4-E2B-it-GGUF",
+    }
+    return json.dumps(payload).encode("utf-8")
 
 
 def test_call_chat_completion_sends_expected_request():
@@ -37,13 +45,35 @@ def test_call_chat_completion_sends_expected_request():
 
     request = mock.call_args.args[0]
     payload = json.loads(request.data.decode("utf-8"))
-    assert result == "done"
+    assert result["content"] == "done"
+    assert result["finish_reason"] == "stop"
+    assert result["usage"] == {"prompt_tokens": 10, "completion_tokens": 5}
+    assert result["model"] == "Gemma-4-E2B-it-GGUF"
+    assert result["raw_response"]["choices"][0]["message"]["content"] == "done"
     assert payload == {
         "model": "Gemma-4-E2B-it-GGUF",
         "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 3072,
         "stream": False,
     }
     assert mock.call_args.kwargs["timeout"] == 30
+
+
+def test_call_chat_completion_accepts_configured_max_tokens():
+    config = {
+        "endpoint": "http://localhost:13305/v1/chat/completions",
+        "model": "Gemma-4-E2B-it-GGUF",
+        "timeout_sec": 30,
+        "stream": False,
+        "max_tokens": 500,
+    }
+
+    with patch("urllib.request.urlopen", return_value=FakeResponse(response_bytes("done"))) as mock:
+        call_chat_completion("hello", config)
+
+    request = mock.call_args.args[0]
+    payload = json.loads(request.data.decode("utf-8"))
+    assert payload["max_tokens"] == 500
 
 
 def test_execute_with_verification_retries_until_success():
@@ -89,16 +119,16 @@ def test_execute_with_verification_reports_attempt_progress():
     with patch("urllib.request.urlopen", side_effect=outputs):
         execute_with_verification("prompt", clarified, config, progress_callback=events.append)
 
-    assert events == [
-        {"type": "attempt_start", "attempt": 1, "prompt": "prompt"},
-        {
-            "type": "attempt_result",
-            "attempt": 1,
-            "status": "ok",
-            "reason": "ok",
-            "output": "This final answer is complete enough.",
-        },
-    ]
+    assert events[0] == {"type": "attempt_start", "attempt": 1, "prompt": "prompt"}
+    result_event = events[1]
+    assert result_event["type"] == "attempt_result"
+    assert result_event["attempt"] == 1
+    assert result_event["status"] == "ok"
+    assert result_event["reason"] == "ok"
+    assert result_event["output"] == "This final answer is complete enough."
+    assert result_event["finish_reason"] == "stop"
+    assert result_event["usage"] == {"prompt_tokens": 10, "completion_tokens": 5}
+    assert result_event["raw_response"]["choices"][0]["finish_reason"] == "stop"
 
 
 def test_execute_with_verification_stops_after_three_failures():
@@ -120,3 +150,39 @@ def test_execute_with_verification_stops_after_three_failures():
             execute_with_verification("prompt", clarified, config)
 
     assert mock.call_count == 3
+
+
+def test_call_chat_completion_surfaces_http_error_body():
+    config = {
+        "endpoint": "http://localhost:13305/v1/chat/completions",
+        "model": "Gemma-4-E2B-it-GGUF",
+        "timeout_sec": 30,
+        "stream": False,
+    }
+    err_body = b'{"error":"prompt too long: 12345 tokens"}'
+    http_err = urllib.error.HTTPError(
+        url=config["endpoint"],
+        code=400,
+        msg="Bad Request",
+        hdrs=None,
+        fp=io.BytesIO(err_body),
+    )
+
+    with patch("urllib.request.urlopen", side_effect=http_err):
+        with pytest.raises(RuntimeError, match="prompt too long"):
+            call_chat_completion("hello", config)
+
+
+def test_build_retry_prompt_repeats_original_prompt_and_empty_previous_answer():
+    retry_prompt = build_retry_prompt(
+        "Original task and input",
+        {},
+        "",
+        "output is empty",
+        2,
+    )
+
+    assert "Original task and input:" in retry_prompt
+    assert "Original task and input" in retry_prompt
+    assert "Previous answer:\n(empty)" in retry_prompt
+    assert "Start immediately with the answer content" in retry_prompt

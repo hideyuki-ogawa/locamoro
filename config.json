@@ -1,6 +1,24 @@
 {
   "endpoint": "http://localhost:13305/v1/chat/completions",
   "model": "Gemma-4-E2B-it-GGUF",
-  "timeout_sec": 30,
-  "stream": false
+  "timeout_sec": 180,
+  "stream": false,
+  "max_tokens": 3072,
+  "planning": {
+    "enabled": true,
+    "min_rounds": 2,
+    "max_rounds": 3,
+    "leader_model": "Gemma-4-E4B-it-GGUF",
+    "specialist_model": "Gemma-4-E2B-it-GGUF",
+    "max_tokens": {
+      "builder": 2500,
+      "critic": 1500,
+      "leader": 3000
+    },
+    "timeout_sec": {
+      "builder": 120,
+      "critic": 120,
+      "leader": 300
+    }
+  }
 }

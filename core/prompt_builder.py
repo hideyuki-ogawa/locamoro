@@ -1,31 +1,28 @@
-"""Prompt construction for clarified tasks."""
+"""Prompt construction for planned tasks."""
 
 
-def build_prompt(clarified_task, input_text=""):
+DEFAULT_SYSTEM_PROMPT = (
+    "あなたはローカルのタスク処理エージェントです。"
+    "ユーザーのタスクと入力に厳密に従って、最終成果物をそのまま出力してください。"
+)
+
+
+def build_prompt(planned_task, input_text=""):
     """Build the execution prompt passed to the local LLM."""
-    goal = clarified_task["goal"]
-    constraints = clarified_task.get("constraints", [])
-    done_conditions = clarified_task.get("done_conditions", [])
+    goal = planned_task["goal"]
+    system_prompt = planned_task.get("system_prompt") or DEFAULT_SYSTEM_PROMPT
 
-    parts = [
-        "You are a local task processing agent.",
-        "",
-        "Goal:",
-        goal,
-        "",
-        "Constraints:",
-        _format_list(constraints),
-        "",
-        "Done conditions:",
-        _format_list(done_conditions),
-    ]
+    parts = [system_prompt, "", "Task:", goal]
     if input_text:
-        parts.extend(["", "Input:", input_text])
-    parts.extend(["", "Produce only the final answer for the user."])
+        parts.extend(["", "Input text:", input_text])
+    parts.extend(
+        [
+            "",
+            "Final response rules:",
+            "- Produce only the final answer for the user.",
+            "- Never return an empty response.",
+            "- Start the answer immediately with the requested result.",
+            "- Do not include planning notes, agent names, or chain-of-thought tags.",
+        ]
+    )
     return "\n".join(parts)
-
-
-def _format_list(items):
-    if not items:
-        return "- None"
-    return "\n".join(f"- {item}" for item in items)
