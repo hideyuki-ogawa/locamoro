@@ -7,6 +7,7 @@ from pathlib import Path
 from pprint import pformat
 
 from core.executor import execute_with_verification
+from core.image_meta import describe_image_for_planner, read_image_meta
 from core.output import write_output
 from core.planner import NEEDS_CLARIFICATION, READY, plan_task
 from core.prompt_builder import build_prompt
@@ -70,6 +71,13 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description="Run a local LLM task agent.")
     parser.add_argument("task", help="Task text to process")
     parser.add_argument("--input", dest="input_path", help="Optional UTF-8 input file")
+    parser.add_argument(
+        "--image",
+        dest="image_path",
+        help=(
+            "Optional image file (PNG/JPEG). Planner だけ目隠しで、executor が画像を見て処理する。"
+        ),
+    )
     parser.add_argument("--output", dest="output_path", help="Optional UTF-8 output file")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
     parser.add_argument(
@@ -98,18 +106,55 @@ def run(argv):
     input_text = read_optional_input(args.input_path)
     reporter.output(input_text or "(入力ファイルなし)")
 
-    writer = TranscriptWriter.start(args.task, input_text, config, log_dir=DEFAULT_LOG_DIR)
+    image_bytes = None
+    image_meta = None
+    planner_input_text = input_text
+    input_kind = "text"
+    if args.image_path:
+        reporter.step("画像読み込み", f"path={args.image_path}")
+        image_bytes = Path(args.image_path).read_bytes()
+        image_meta = read_image_meta(args.image_path)
+        image_description = describe_image_for_planner(image_meta)
+        reporter.output(image_description)
+        # planner には画像のメタ情報だけ渡す (本体は見せない)。
+        # 既存の input_text があれば併記する。
+        blocks = []
+        if input_text:
+            blocks.append("補助テキスト:\n" + input_text)
+        blocks.append("画像メタ情報 (本体は executor のみが参照):\n" + image_description)
+        planner_input_text = "\n\n".join(blocks)
+        input_kind = "image"
+
+    writer = TranscriptWriter.start(
+        args.task,
+        planner_input_text,
+        config,
+        log_dir=DEFAULT_LOG_DIR,
+        input_kind=input_kind,
+        input_meta=image_meta,
+    )
     reporter.step("ログ出力先", str(writer.path))
     planner_cb = _fan_out(reporter.planner_event, writer.planner_event)
     executor_cb = _fan_out(reporter.executor_event, writer.executor_event)
 
     try:
         reporter.step("複数エージェント計画")
-        planned = plan_with_clarification(args.task, input_text, config, planner_cb)
+        planned = plan_with_clarification(
+            args.task,
+            planner_input_text,
+            config,
+            planner_cb,
+            input_kind=input_kind,
+        )
         reporter.output(planned)
 
         reporter.step("プロンプト生成")
-        prompt = build_prompt(planned, input_text)
+        prompt = build_prompt(
+            planned,
+            input_text,
+            image_bytes=image_bytes,
+            image_meta=image_meta,
+        )
         reporter.output(prompt)
 
         result = execute_with_verification(
@@ -128,7 +173,15 @@ def run(argv):
         raise
 
 
-def plan_with_clarification(task, input_text, config, progress_callback=None, max_cycles=3):
+def plan_with_clarification(
+    task,
+    input_text,
+    config,
+    progress_callback=None,
+    max_cycles=3,
+    *,
+    input_kind="text",
+):
     answers = []
     for _ in range(max_cycles + 1):
         planned = plan_task(
@@ -137,6 +190,7 @@ def plan_with_clarification(task, input_text, config, progress_callback=None, ma
             config,
             clarification_answers=answers,
             progress_callback=progress_callback,
+            input_kind=input_kind,
         )
         if planned["status"] == READY:
             return planned

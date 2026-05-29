@@ -41,11 +41,28 @@ class PlanningError(RuntimeError):
     """Raised when multi-agent planning cannot produce a valid plan."""
 
 
-def plan_task(task, input_text, config, clarification_answers=None, progress_callback=None):
-    """Run a leader plus builder/critic planning discussion for a task."""
+def plan_task(
+    task,
+    input_text,
+    config,
+    clarification_answers=None,
+    progress_callback=None,
+    *,
+    input_kind="text",
+):
+    """Run a leader plus builder/critic planning discussion for a task.
+
+    input_kind:
+        "text"  -- 入力はテキスト。input_text をそのまま参照する。
+        "image" -- 入力は画像。planner は中身を見ず、メタ情報だけを見て
+                   "もし X なら / もし Y なら" の場合分けで system_prompt を組む
+                   (= 「妄想モード」)。input_text には画像メタの説明を入れる。
+    """
     normalized_task = (task or "").strip()
     if not normalized_task:
         raise ValueError("Task must not be empty")
+    if input_kind not in ("text", "image"):
+        raise ValueError(f"Unsupported input_kind: {input_kind!r}")
 
     planning_config = _resolve_planning_config(config)
     if not planning_config["enabled"]:
@@ -54,6 +71,7 @@ def plan_task(task, input_text, config, clarification_answers=None, progress_cal
     context = {
         "task": normalized_task,
         "input_text": _limit_text(input_text or "", MAX_PLANNING_INPUT_CHARS),
+        "input_kind": input_kind,
         "clarification_answers": clarification_answers or [],
     }
     discussion = []
@@ -348,33 +366,40 @@ def _build_leader_opening_prompt(context):
         "- 必ず以下のセクション見出しを順に書いてください: INTERPRETATION: / APPROACH: / KEY_POINTS: / DECISION:",
         "- ゴール自体がユーザー入力から不明確なときに限り DECISION: needs_clarification とし、CLARIFICATION_QUESTIONS: を続けて 1〜3 件挙げる。",
         "- それ以外は DECISION: proceed として議論開始を指示する。",
-        "",
-        "出力フォーマット:",
-        "INTERPRETATION:",
-        "<このタスクをどう解釈したか。入力テキストの形・想定する成果物の形を 2〜5 文で>",
-        "",
-        "APPROACH:",
-        "<system_prompt をどう組み立てたいか。Builder への方針提示として 2〜5 文で>",
-        "",
-        "KEY_POINTS:",
-        "- <Builder と Critic に議論してほしい論点1>",
-        "- <論点2>",
-        "- <論点3 (任意)>",
-        "",
-        "DECISION: proceed   ← もしくは needs_clarification",
-        "",
-        "CLARIFICATION_QUESTIONS:   ← DECISION が needs_clarification のときだけ",
-        "- <質問1>",
-        "",
-        "ユーザーのタスク:",
-        context["task"],
-        "",
-        "ユーザーが渡した入力テキスト(参考):",
-        context["input_text"] or "(なし)",
-        "",
-        "これまでの明確化回答:",
-        _format_clarification_answers(context["clarification_answers"]),
     ]
+    advisory = _blind_advisory(context.get("input_kind", "text"))
+    if advisory:
+        sections.extend(["", advisory])
+    sections.extend(
+        [
+            "",
+            "出力フォーマット:",
+            "INTERPRETATION:",
+            "<このタスクをどう解釈したか。入力テキストの形・想定する成果物の形を 2〜5 文で>",
+            "",
+            "APPROACH:",
+            "<system_prompt をどう組み立てたいか。Builder への方針提示として 2〜5 文で>",
+            "",
+            "KEY_POINTS:",
+            "- <Builder と Critic に議論してほしい論点1>",
+            "- <論点2>",
+            "- <論点3 (任意)>",
+            "",
+            "DECISION: proceed   ← もしくは needs_clarification",
+            "",
+            "CLARIFICATION_QUESTIONS:   ← DECISION が needs_clarification のときだけ",
+            "- <質問1>",
+            "",
+            "ユーザーのタスク:",
+            context["task"],
+            "",
+            _input_section_label(context.get("input_kind", "text")),
+            context["input_text"] or "(なし)",
+            "",
+            "これまでの明確化回答:",
+            _format_clarification_answers(context["clarification_answers"]),
+        ]
+    )
     return "\n".join(sections)
 
 
@@ -409,25 +434,33 @@ def _build_specialist_prompt(
     specialist, context, discussion, round_number, current_round_builder=None
 ):
     style_instruction = _specialist_style_instruction(specialist.get("style"))
+    input_kind = context.get("input_kind", "text")
     sections = [
         f"あなたは「{specialist['name']}」として、ローカルマルチエージェント計画会議に参加しています。",
         f"あなたの担当: {specialist['focus']}",
         style_instruction,
-        "",
-        f"現在のラウンド: {round_number}",
-        "",
-        "ユーザーのタスク:",
-        context["task"],
-        "",
-        "ユーザーが渡した入力テキスト(参考):",
-        context["input_text"] or "(なし)",
-        "",
-        "これまでの明確化回答:",
-        _format_clarification_answers(context["clarification_answers"]),
-        "",
-        "これまでの会議議事録:",
-        _format_transcript(discussion),
     ]
+    advisory = _blind_advisory(input_kind)
+    if advisory:
+        sections.extend(["", advisory])
+    sections.extend(
+        [
+            "",
+            f"現在のラウンド: {round_number}",
+            "",
+            "ユーザーのタスク:",
+            context["task"],
+            "",
+            _input_section_label(input_kind),
+            context["input_text"] or "(なし)",
+            "",
+            "これまでの明確化回答:",
+            _format_clarification_answers(context["clarification_answers"]),
+            "",
+            "これまでの会議議事録:",
+            _format_transcript(discussion),
+        ]
+    )
     if specialist.get("style") == "critic" and current_round_builder:
         sections.extend(
             [
@@ -520,6 +553,7 @@ def _build_leader_prompt(
     min_rounds,
     max_rounds,
 ):
+    input_kind = context.get("input_kind", "text")
     sections = [
         "あなたはローカルマルチエージェント計画会議の「リーダー」です。",
         "今ラウンドの組み立て役のドラフトと検証役の判定を踏まえ、自分の意見を述べた上で判定を下します。",
@@ -536,35 +570,45 @@ def _build_leader_prompt(
         "  - その場合、NEXT_AGENDA の代わりに CLARIFICATION_QUESTIONS: を続けて 1〜3 件挙げる。",
         f"- 現在のラウンド: {round_number} / {max_rounds}。最低ラウンド数: {min_rounds}。",
         f"- 現在のラウンドが {min_rounds} 未満の場合、DECISION: ready にはしないでください(議論を深めるため)。",
-        "",
-        "出力フォーマット:",
-        "OPINION:",
-        "<今ラウンドのドラフトへの所感、Critic への賛否、自分の追加観点を 2〜6 文で>",
-        "",
-        "DECISION: <ready | continue | needs_clarification>",
-        "",
-        "NEXT_AGENDA:",
-        "- <次ラウンドの論点1>",
-        "- <次ラウンドの論点2>",
-        "",
-        "NOTES:",
-        "<補足。短く。なければ「なし」>",
-        "",
-        "ユーザーのタスク:",
-        context["task"],
-        "",
-        "これまでの明確化回答:",
-        _format_clarification_answers(context["clarification_answers"]),
-        "",
-        "これまでの会議議事録:",
-        _format_transcript(discussion),
-        "",
-        "今ラウンドの組み立て役の発言:",
-        _output_for_style(specialist_outputs, "builder") or "(発言なし)",
-        "",
-        "今ラウンドの検証役の発言:",
-        _output_for_style(specialist_outputs, "critic") or "(発言なし)",
     ]
+    advisory = _blind_advisory(input_kind)
+    if advisory:
+        sections.extend(["", advisory])
+    sections.extend(
+        [
+            "",
+            "出力フォーマット:",
+            "OPINION:",
+            "<今ラウンドのドラフトへの所感、Critic への賛否、自分の追加観点を 2〜6 文で>",
+            "",
+            "DECISION: <ready | continue | needs_clarification>",
+            "",
+            "NEXT_AGENDA:",
+            "- <次ラウンドの論点1>",
+            "- <次ラウンドの論点2>",
+            "",
+            "NOTES:",
+            "<補足。短く。なければ「なし」>",
+            "",
+            "ユーザーのタスク:",
+            context["task"],
+            "",
+            _input_section_label(input_kind),
+            context["input_text"] or "(なし)",
+            "",
+            "これまでの明確化回答:",
+            _format_clarification_answers(context["clarification_answers"]),
+            "",
+            "これまでの会議議事録:",
+            _format_transcript(discussion),
+            "",
+            "今ラウンドの組み立て役の発言:",
+            _output_for_style(specialist_outputs, "builder") or "(発言なし)",
+            "",
+            "今ラウンドの検証役の発言:",
+            _output_for_style(specialist_outputs, "critic") or "(発言なし)",
+        ]
+    )
     return "\n".join(sections)
 
 
@@ -769,6 +813,34 @@ def _role_config(config, model, max_tokens=None, timeout_sec=None):
     if timeout_sec is not None:
         role_config["timeout_sec"] = timeout_sec
     return role_config
+
+
+# ---------------------------------------------------------------------------
+# Input-kind aware labels and advisories (blind / 妄想モード)
+# ---------------------------------------------------------------------------
+
+
+def _input_section_label(input_kind):
+    """Header line preceding the input body in each prompt."""
+    if input_kind == "image":
+        return "ユーザーが渡した入力のメタ情報(画像本体は会議には共有されません):"
+    return "ユーザーが渡した入力テキスト(参考):"
+
+
+def _blind_advisory(input_kind):
+    """Extra instruction block injected when the planner cannot see raw content."""
+    if input_kind != "image":
+        return ""
+    return "\n".join(
+        [
+            "⚠️ 妄想モード (画像入力):",
+            "- 入力は画像ファイルです。会議メンバー (Builder / Critic / Leader) は画像の内容を見ていません。",
+            "- 上記の入力欄にはメタ情報 (フォーマット・寸法・サイズ等) しか書かれていません。",
+            "- 中身を当てに行くのではなく、「もし X が写っているなら / もし Y なら…」と場合分けで設計してください。",
+            "- 画像本体を見るのは最後の executor 役だけです。executor が現物を見て分岐できるよう、",
+            "  考えられる主要パターンとそれぞれの手順を system_prompt にあらかじめ書き込んでください。",
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------

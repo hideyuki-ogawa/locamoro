@@ -21,13 +21,15 @@ MAX_INPUT_PREVIEW_CHARS = 4000
 class TranscriptWriter:
     """Collect planner and executor events for a single run and write one JSON file."""
 
-    def __init__(self, run_id, log_dir, task, input_text, config):
+    def __init__(self, run_id, log_dir, task, input_text, config, input_kind="text", input_meta=None):
         self.run_id = run_id
         self.log_dir = Path(log_dir)
         self.path = self.log_dir / f"{run_id}.json"
         self.started_at = _now_iso()
         self.task = task
         self.input_text = input_text or ""
+        self.input_kind = input_kind
+        self.input_meta = input_meta  # 画像メタ等。バイナリ本体は含めない。
         self.config_snapshot = _snapshot_config(config)
 
         self._rounds = {}
@@ -39,9 +41,9 @@ class TranscriptWriter:
         self._finished = False
 
     @classmethod
-    def start(cls, task, input_text, config, log_dir):
+    def start(cls, task, input_text, config, log_dir, input_kind="text", input_meta=None):
         run_id = _make_run_id()
-        writer = cls(run_id, log_dir, task, input_text, config)
+        writer = cls(run_id, log_dir, task, input_text, config, input_kind=input_kind, input_meta=input_meta)
         writer.log_dir.mkdir(parents=True, exist_ok=True)
         return writer
 
@@ -209,6 +211,8 @@ class TranscriptWriter:
             "run_id": self.run_id,
             "schema_version": SCHEMA_VERSION,
             "task": self.task,
+            "input_kind": self.input_kind,
+            "input_meta": self.input_meta,
             "input_text_preview": self.input_text[:MAX_INPUT_PREVIEW_CHARS],
             "input_text_chars": len(self.input_text),
             "input_text_truncated": len(self.input_text) > MAX_INPUT_PREVIEW_CHARS,

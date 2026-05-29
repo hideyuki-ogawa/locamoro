@@ -330,6 +330,37 @@ def test_transcript_records_response_meta(tmp_path):
     assert leader_record["retry"]["raw_response"]["id"] == "resp-l-retry"
 
 
+def test_transcript_records_input_kind_image_with_meta(tmp_path):
+    writer = TranscriptWriter.start(
+        task="この画像を説明して",
+        input_text="画像メタ情報:\n- フォーマット: PNG\n- 寸法: 1024×768px",
+        config=base_config(),
+        log_dir=tmp_path,
+        input_kind="image",
+        input_meta={"format": "PNG", "width": 1024, "height": 768, "size_bytes": 9999},
+    )
+    writer.finalize(final_plan=ready_plan_payload(), final_output="answer")
+
+    document = json.loads(writer.path.read_text(encoding="utf-8"))
+    assert document["input_kind"] == "image"
+    assert document["input_meta"]["format"] == "PNG"
+    assert document["input_meta"]["width"] == 1024
+
+
+def test_transcript_defaults_input_kind_to_text(tmp_path):
+    writer = TranscriptWriter.start(
+        task="t",
+        input_text="hello",
+        config=base_config(),
+        log_dir=tmp_path,
+    )
+    writer.finalize(final_plan=ready_plan_payload(), final_output="answer")
+
+    document = json.loads(writer.path.read_text(encoding="utf-8"))
+    assert document["input_kind"] == "text"
+    assert document["input_meta"] is None
+
+
 def test_transcript_truncates_long_input_preview(tmp_path):
     long_text = "あ" * 5000
     writer = TranscriptWriter.start(

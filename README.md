@@ -121,6 +121,20 @@ python agent.py "この文章を要約して" --input input.txt --verbose
 python agent.py "この文章を要約して" --config config.json
 ```
 
+### 画像入力 (妄想モード)
+
+PNG/JPEG を `--image` で渡せます。計画会議のメンバー (Builder / Critic / Leader) は
+**画像本体を見ず**、ヘッダから抽出したメタ情報 (フォーマット・寸法・サイズ) だけを参照して
+「もし X なら / もし Y なら…」と場合分けで system_prompt を組み立てます (= 妄想モード)。
+実際に画像を見るのは最後の executor だけ。
+
+```bash
+python agent.py "この画像のレシートから金額を抜き出して" --image receipt.png
+```
+
+`--input` のテキストと併用すれば、補助文脈として planner にも executor にも渡ります。
+動作には lemonade 側で画像対応モデル (例: Gemma 4 マルチモーダル GGUF) が必要です。
+
 ## ディレクトリ構成
 
 ```text

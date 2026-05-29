@@ -186,3 +186,44 @@ def test_build_retry_prompt_repeats_original_prompt_and_empty_previous_answer():
     assert "Original task and input" in retry_prompt
     assert "Previous answer:\n(empty)" in retry_prompt
     assert "Start immediately with the answer content" in retry_prompt
+
+
+def test_build_retry_prompt_preserves_image_part_for_multimodal_input():
+    original = [
+        {"type": "text", "text": "system + task"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,ZmFrZQ=="}},
+    ]
+
+    retry = build_retry_prompt(original, {}, "bad answer", "output is empty", 1)
+
+    assert isinstance(retry, list)
+    # 先頭: 失敗通知の text part
+    assert retry[0]["type"] == "text"
+    assert "Failure reason: output is empty" in retry[0]["text"]
+    # 中央: 元の text + image を保持
+    assert retry[1] == original[0]
+    assert retry[2] == original[1]
+    # 末尾: 再生成指示の text part
+    assert retry[-1]["type"] == "text"
+    assert "Previous answer:\nbad answer" in retry[-1]["text"]
+    assert "Start immediately with the answer content" in retry[-1]["text"]
+
+
+def test_call_chat_completion_passes_list_content_through():
+    """画像入りリスト content も payload にそのまま渡る。"""
+    config = {
+        "endpoint": "http://localhost:13305/v1/chat/completions",
+        "model": "Gemma-4-E2B-it-GGUF",
+        "timeout_sec": 30,
+        "stream": False,
+    }
+    multimodal = [
+        {"type": "text", "text": "describe"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,ZmFrZQ=="}},
+    ]
+
+    with patch("urllib.request.urlopen", return_value=FakeResponse(response_bytes("ok"))) as mock:
+        call_chat_completion(multimodal, config)
+
+    payload = json.loads(mock.call_args.args[0].data.decode("utf-8"))
+    assert payload["messages"][0]["content"] == multimodal

@@ -144,8 +144,12 @@ def verify_output(output, clarified_task):
 
 
 def build_retry_prompt(original_prompt, clarified_task, previous_output, reason, attempt):
-    """Build a retry prompt that tells the model what failed verification."""
-    return "\n".join(
+    """Build a retry prompt that tells the model what failed verification.
+
+    original_prompt が str の場合は str を、list (マルチモーダル content) の場合は
+    list を返す。後者では元の画像 part を再添付し、前後を text part で挟む。
+    """
+    preface = "\n".join(
         [
             "Your previous response was invalid.",
             f"Attempt that failed: {attempt}",
@@ -153,7 +157,10 @@ def build_retry_prompt(original_prompt, clarified_task, previous_output, reason,
             "Do not return an empty response, and do not output chain-of-thought tags.",
             "",
             "Original task and input:",
-            original_prompt,
+        ]
+    )
+    closing = "\n".join(
+        [
             "",
             "Previous answer:",
             previous_output or "(empty)",
@@ -161,3 +168,12 @@ def build_retry_prompt(original_prompt, clarified_task, previous_output, reason,
             "Now produce the corrected final answer. Start immediately with the answer content.",
         ]
     )
+
+    if isinstance(original_prompt, list):
+        return (
+            [{"type": "text", "text": preface}]
+            + list(original_prompt)
+            + [{"type": "text", "text": closing}]
+        )
+
+    return "\n".join([preface, original_prompt, closing])

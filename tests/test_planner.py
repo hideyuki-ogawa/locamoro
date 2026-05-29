@@ -453,3 +453,63 @@ def test_invalid_planning_max_rounds_raises():
     test_config["planning"] = {"max_rounds": 0}
     with pytest.raises(ValueError, match="max_rounds"):
         plan_task("Summarize", "", test_config)
+
+
+def test_plan_task_rejects_unknown_input_kind():
+    with pytest.raises(ValueError, match="Unsupported input_kind"):
+        plan_task("t", "", config(), input_kind="video")
+
+
+def test_plan_task_blind_mode_injects_advisory_for_image_input():
+    """input_kind='image' のとき、全プロンプトに妄想モードの注意書きが入り、
+    入力欄ラベルも "メタ情報" に切り替わる。"""
+    outputs = [
+        opening_proceed(),
+        builder_draft(),
+        critic_sufficient(),
+        leader_ready(),
+    ]
+    prompts = []
+
+    def fake_call(prompt, call_config):
+        prompts.append(prompt)
+        return llm(outputs[len(prompts) - 1])
+
+    image_meta_text = (
+        "画像メタ情報 (本体は executor のみが参照):\n"
+        "- フォーマット: PNG\n- 寸法: 800×600px"
+    )
+
+    with patch("core.planner.call_chat_completion", side_effect=fake_call):
+        plan_task("画像を説明して", image_meta_text, config(), input_kind="image")
+
+    # 4 つすべて (opening / builder / critic / leader) に advisory が入る
+    for index, prompt in enumerate(prompts):
+        assert "妄想モード" in prompt, f"missing advisory in prompt[{index}]"
+        assert "画像本体は会議には共有されません" in prompt, (
+            f"missing meta-only label in prompt[{index}]"
+        )
+        # 画像メタ情報のテキストはそのまま渡る
+        assert "800×600px" in prompt
+
+
+def test_plan_task_text_mode_does_not_inject_advisory():
+    outputs = [
+        opening_proceed(),
+        builder_draft(),
+        critic_sufficient(),
+        leader_ready(),
+    ]
+    prompts = []
+
+    def fake_call(prompt, call_config):
+        prompts.append(prompt)
+        return llm(outputs[len(prompts) - 1])
+
+    with patch("core.planner.call_chat_completion", side_effect=fake_call):
+        plan_task("Summarize", "body", config())  # default input_kind="text"
+
+    for prompt in prompts:
+        assert "妄想モード" not in prompt
+        # 通常のラベルが出る
+        assert "ユーザーが渡した入力テキスト" in prompt

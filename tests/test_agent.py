@@ -115,8 +115,16 @@ def test_plan_with_clarification_replans_after_answer(monkeypatch):
     )
     calls = []
 
-    def fake_plan_task(task, input_text, config, clarification_answers=None, progress_callback=None):
-        calls.append(clarification_answers)
+    def fake_plan_task(
+        task,
+        input_text,
+        config,
+        clarification_answers=None,
+        progress_callback=None,
+        *,
+        input_kind="text",
+    ):
+        calls.append((clarification_answers, input_kind))
         return clarification if len(calls) == 1 else ready
 
     monkeypatch.setattr(agent, "plan_task", fake_plan_task)
@@ -125,4 +133,6 @@ def test_plan_with_clarification_replans_after_answer(monkeypatch):
     plan = plan_with_clarification("Summarize", "", {}, agent.StepReporter().planner_event)
 
     assert plan["status"] == "ready"
-    assert calls[1] == [{"questions": ["How long?"], "answer": "Three bullets."}]
+    assert calls[1][0] == [{"questions": ["How long?"], "answer": "Three bullets."}]
+    # 既定では input_kind は "text"
+    assert all(input_kind == "text" for _, input_kind in calls)
